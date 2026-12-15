@@ -133,13 +133,15 @@ class Scheduler:
                 pass
 
     def _pending_accounts(self) -> list:
-        """尚未完成今日簽到的帳號（需要重新登入者當日不再重試）。"""
+        """尚未完成今日簽到的帳號（需要重新登入／付費專屬者當日不再重試）。"""
         today = datetime.now().strftime("%Y-%m-%d")
         pending = []
         for account in self.accounts.enabled_accounts():
             if account.signed_in_today:
                 continue
-            if account.last_status == "need_relogin" and account.last_run_at.startswith(today):
+            if account.last_status in ("need_relogin", "paid_only") and account.last_run_at.startswith(
+                today
+            ):
                 continue
             pending.append(account)
         return pending

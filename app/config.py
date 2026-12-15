@@ -71,6 +71,7 @@ class AppConfig:
     notify_update: bool = True         # 有新版本時通知
     check_update_on_start: bool = True  # 啟動時檢查一次更新
     last_update_check: str = ""        # 上次檢查更新的日期 YYYY-MM-DD（每天最多一次）
+    paid_checkin_notice_seen: bool = False  # v1.0.3 付費專屬提醒：按下「知道了」後才寫入，不再彈出
 
     # --- 進階 ---
     browser_channel: str = "chromium"

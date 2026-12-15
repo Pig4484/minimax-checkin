@@ -7,7 +7,7 @@ from enum import Enum
 
 APP_NAME = "Minimax Check-in"
 APP_NAME_CN = "MiniMax 自動簽到"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 APP_ID = "MinimaxCheckin"
 ORG_NAME = "MinimaxCheckin"
 PROJECT_URL = "https://github.com/"
@@ -28,10 +28,13 @@ API_SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
 API_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
 API_SIGNIN_CONFIG = "/minimax-cloud/api/v1/signin/config"
 API_USER_INFO = "/v1/api/user/info"
+# 方案/會員資訊（v1.0.3 實測：免費帳號 sidebar 有 Upgrade plan、此端點回
+# subscription_type="none"；簽到改付費專屬後免費帳號不再呼叫 signin/status）
+API_MEMBERSHIP_INFO = "/commerce/get_membership_info"
 
 # --- 選擇器包 ---------------------------------------------------------------
 # 官方頁面改版時遞增此版本，並更新 selectors.py / tests/fixtures
-SELECTOR_PACK_VERSION = 1
+SELECTOR_PACK_VERSION = 2
 
 SIGNIN_CARD = '[data-testid="signin-card"]'
 SIGNIN_DAY = '[data-testid="signin-day-%d"]'
@@ -50,6 +53,8 @@ CLAIM_BUTTON_CANDIDATES = (
 
 LOGIN_STATE_SIGNED_OUT = '[data-testid="sidebar-signed-out-login"]'
 LOGIN_STATE_SIGNED_IN = '[data-testid="sidebar-user-menu-trigger"]'
+# 免費方案才顯示的升級入口（v1.0.3 實測 [data-testid="home-upgrade-button"]）
+UPGRADE_BUTTON = '[data-testid="home-upgrade-button"]'
 
 # 已簽到的文字特徵（DOM 備援判定用）
 CLAIMED_TEXT_PATTERN = r"checked\s*in|come\s*back\s*tomorrow|already|已簽到|明天再來"
@@ -71,6 +76,7 @@ class RunStatus(str, Enum):
     ALREADY = "already"            # 今日已簽到
     NEED_RELOGIN = "need_relogin"  # 需要重新登入
     RATE_LIMITED = "rate_limited"  # 被風控/限流
+    PAID_ONLY = "paid_only"        # 免費方案：簽到已改付費專屬（終端狀態、不重試）
     DRIFT = "drift"                # 找不到簽到介面（疑似改版）
     FAILED = "failed"              # 其他失敗
     SKIPPED = "skipped"            # 停用/略過
@@ -89,6 +95,7 @@ RUN_STATUS_TEXT = {
     RunStatus.ALREADY: "runstatus.already",
     RunStatus.NEED_RELOGIN: "runstatus.relogin",
     RunStatus.RATE_LIMITED: "runstatus.ratelimit",
+    RunStatus.PAID_ONLY: "runstatus.paidonly",
     RunStatus.DRIFT: "runstatus.drift",
     RunStatus.FAILED: "runstatus.failed",
     RunStatus.SKIPPED: "runstatus.skipped",

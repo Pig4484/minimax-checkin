@@ -104,6 +104,9 @@ class CheckinEngine:
                     self.cfg.headless
                     and self.cfg.fallback_headed
                     and outcome.status in (RunStatus.FAILED, RunStatus.DRIFT)
+                    # 載入失敗（load_failed）已明確標記原因，直接結束不開顯示視窗重試；
+                    # 付費專屬（PAID_ONLY）不在上述狀態集合內，同樣不會重試。
+                    and outcome.detail.get("category") != "load_failed"
                     and (cancel is None or not cancel.is_set())
                 ):
                     logger.info(f"[{account.display_name}] 無頭模式未成功，改用顯示視窗重試")
@@ -165,7 +168,7 @@ class CheckinEngine:
             logger.warning(
                 f"改版偵測：{account.display_name} 連續 {account.drift_count} 次找不到簽到介面"
             )
-        elif outcome.status in (RunStatus.FAILED, RunStatus.RATE_LIMITED):
+        elif outcome.status in (RunStatus.FAILED, RunStatus.RATE_LIMITED, RunStatus.PAID_ONLY):
             account.last_points = 0
 
         self.accounts.update(account.id, persist=False)

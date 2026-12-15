@@ -17,16 +17,16 @@ import urllib.request
 
 OWNER = "Pig4484"
 REPO = "minimax-checkin"
-TAG = "v1.0.2"
-NAME = "v1.0.2"
+TAG = "v1.0.3"
+NAME = "v1.0.3"
 DRAFT = False
 PRERELEASE = False
-NOTES_PATH = os.path.join("docs", "release-v1.0.2.md")
+NOTES_PATH = os.path.join("docs", "release-v1.0.3.md")
 ASSETS = [
-    os.path.join("dist", "installer", "MiniMaxCheckin-Setup-1.0.2-full.exe"),
-    os.path.join("dist", "installer", "MiniMaxCheckin-Setup-1.0.2-lite.exe"),
-    os.path.join("dist", "portable", "MiniMaxCheckin-Portable-1.0.2-full.zip"),
-    os.path.join("dist", "portable", "MiniMaxCheckin-Portable-1.0.2-lite.zip"),
+    os.path.join("dist", "installer", "MiniMaxCheckin-Setup-1.0.3-full.exe"),
+    os.path.join("dist", "installer", "MiniMaxCheckin-Setup-1.0.3-lite.exe"),
+    os.path.join("dist", "portable", "MiniMaxCheckin-Portable-1.0.3-full.zip"),
+    os.path.join("dist", "portable", "MiniMaxCheckin-Portable-1.0.3-lite.zip"),
 ]
 API = "https://api.github.com"
 

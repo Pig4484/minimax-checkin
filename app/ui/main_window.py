@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from qfluentwidgets import (
@@ -42,6 +42,11 @@ from app.worker import AutomationWorker
 THEME_ACCENT = "#0a84ff"
 
 
+def paid_notice_pending(cfg: Any) -> bool:
+    """v1.0.3 付費專屬提醒是否仍待顯示（使用者按「知道了」後寫入設定即不再彈）。"""
+    return not bool(getattr(cfg, "paid_checkin_notice_seen", False))
+
+
 class MainWindow(FluentWindow):
     """主視窗。"""
 
@@ -54,6 +59,8 @@ class MainWindow(FluentWindow):
         self._pending_update_url = ""
         self._results: dict[str, dict] = {}
         self._shown_once = False  # ?????????--minimized ?????? False?
+        self._paid_notice_showing = False
+        self._paid_notice_scheduled = False
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -300,6 +307,12 @@ class MainWindow(FluentWindow):
             self.notify(t("notify.checkin.fail"), f"{alias}：{payload.get('message', '')}", ok=False)
         elif status == "need_relogin" and self.cfg.notify_relogin:
             self.notify(t("notify.checkin.relogin"), t("notify.checkin.relogin.body", alias=alias), ok=False)
+        elif status == "paid_only" and self.cfg.notify_failure:
+            self.notify(
+                t("notify.checkin.paidonly"),
+                t("notify.checkin.paidonly.body", alias=alias),
+                ok=False,
+            )
 
     def info_bar(self, title: str, content: str, ok: bool = True, duration: int = 5000) -> None:
         (InfoBar.success if ok else InfoBar.warning)(
@@ -435,6 +448,44 @@ class MainWindow(FluentWindow):
     def showEvent(self, event) -> None:  # noqa: N802 (Qt ????)
         super().showEvent(event)
         self._shown_once = True
+        # v1.0.3 付費專屬提醒：視窗真正顯示後才彈（--minimized 自啟時不在背景彈窗），
+        # 且只排程一次；按「知道了」寫入設定後，之後啟動不再彈出。
+        if (
+            paid_notice_pending(self.cfg)
+            and not self._paid_notice_showing
+            and not self._paid_notice_scheduled
+        ):
+            self._paid_notice_scheduled = True
+            QTimer.singleShot(150, self._show_paid_notice)
+
+    def _show_paid_notice(self) -> None:
+        """v1.0.3 一次性提醒彈窗：沿用其他對話框的 Fluent MessageBox，按確定才記錄已讀。"""
+        self._paid_notice_scheduled = False
+        if self._paid_notice_showing or not paid_notice_pending(self.cfg):
+            return
+        self._paid_notice_showing = True
+        try:
+            box = MessageBox(
+                t("notice.paid_checkin.title"),
+                t("notice.paid_checkin.body"),
+                self,
+            )
+            box.yesButton.setText(t("notice.paid_checkin.ok"))
+            box.cancelButton.hide()
+            try:
+                box.widget.setMinimumWidth(440)
+            except Exception:
+                pass
+            accepted = box.exec()
+        finally:
+            self._paid_notice_showing = False
+        if accepted:
+            self.cfg.paid_checkin_notice_seen = True
+            try:
+                self.cfg.save()
+            except Exception as exc:  # pragma: no cover - 存檔失敗不阻擋使用
+                logger.warning(f"付費專屬提醒已讀旗標儲存失敗：{exc}")
+            logger.info("已確認 v1.0.3 付費專屬提醒，下次啟動不再顯示")
 
     def show_results(self) -> None:
         self.show_window()

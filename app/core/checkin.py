@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,13 +20,17 @@ from playwright.async_api import (
 )
 
 from app.constants import (
+    API_MEMBERSHIP_INFO,
     API_SIGNIN_CLAIM,
     API_SIGNIN_STATUS,
+    API_USER_INFO,
     BASE_URL,
     DayStatus,
     LOGIN_HOST,
+    LOGIN_STATE_SIGNED_IN,
     LOGIN_STATE_SIGNED_OUT,
     SIGNIN_CARD,
+    UPGRADE_BUTTON,
     RunStatus,
 )
 from app.core import diagnostics, selectors
@@ -70,6 +75,40 @@ async def _has_token(page) -> bool:
         return bool(await page.evaluate("() => !!localStorage.getItem('_token')"))
     except Exception:
         return False
+
+
+async def _upgrade_visible(page) -> bool:
+    """免費方案才顯示的 Upgrade plan 入口（v1.0.3 實測）。"""
+    try:
+        locator = page.locator(UPGRADE_BUTTON).first
+        return await locator.count() > 0 and await locator.is_visible()
+    except Exception:
+        return False
+
+
+async def _load_failed_outcome(page, message_key: str = "checkin.loadfail") -> CheckinOutcome:
+    """頁面載入失敗／逾時：明確標記 category，讓引擎不再嘗試 headed 重試。"""
+    try:
+        url = page.url
+    except Exception:
+        url = ""
+    return CheckinOutcome(
+        RunStatus.FAILED,
+        message=t(message_key),
+        detail={"category": "load_failed", "url": url},
+    )
+
+
+async def _paid_only_outcome(page, folder: Path, tag: str, evidence: dict[str, Any]) -> CheckinOutcome:
+    """免費方案偵測結果：留下證據（方案欄位／截圖）並直接標記原因，不再重試。"""
+    diagnostics.write_json(folder, "paid_only.json", evidence)
+    await diagnostics.capture_page(page, folder, "paid_only")
+    logger.info(f"[{tag}] {t('checkin.paid_only')}（證據：{evidence}）")
+    return CheckinOutcome(
+        RunStatus.PAID_ONLY,
+        message=t("checkin.paid_only"),
+        detail={"category": "paid_only", **evidence},
+    )
 
 
 async def _verify_claimed(page) -> bool:
@@ -222,45 +261,180 @@ async def run_account_checkin(
         context = await browser.new_context(account, cfg)
         page = await context.new_page()
 
+        # --- 載入頁面並被動收集 API 回應 -----------------------------------
+        # v1.0.3 起簽到改付費專屬：免費帳號頁面根本不呼叫 signin/status，
+        # 改以 membership/user-info 回應＋Upgrade plan 按鈕作為方案證據。
+        # 因此註冊 response 監聽後短輪詢（上限 20 秒），不再用完整逾時空等，
+        # 也不必為了「沒等到回應」再開 headed 重試一次。
         status_payload: dict[str, Any] | None = None
+        membership_payload: dict[str, Any] | None = None
+        user_info_payload: dict[str, Any] | None = None
         page_closed = False
-        try:
-            async with page.expect_response(
-                lambda r: API_SIGNIN_STATUS in r.url, timeout=timeout_ms
-            ) as waiter:
-                await page.goto(BASE_URL, wait_until="domcontentloaded", timeout=timeout_ms)
-            status_payload = await (await waiter.value).json()
-        except PlaywrightTimeout:
-            logger.debug(f"[{tag}] 未取得 signin/status 回應")
-        except PlaywrightError as exc:
-            # 頁面被關閉（例如使用者手動關了簽到視窗）與真正的連線失敗要區分：
-            # 前者不代表登入失效，不應寫入 NEED_RELOGIN 誤導使用者重登。
-            if "has been closed" in str(exc):
-                page_closed = True
-                logger.debug(f"[{tag}] 頁面已關閉，中止本次簽到（不判定為登入失效）")
-            else:
-                logger.debug(f"[{tag}] signin/status 取得失敗：{exc}")
+        goto_failed = False
+        captured: dict[str, Any] = {}
 
-        # --- 登入狀態判定 -------------------------------------------------
-        # 判定順序（避免誤判 NEED_RELOGIN）：
-        #   1. 有 signin/status 回應 → 以 API 為準（最可靠，不依賴 DOM 時序）。
-        #      回應裡的 today.status：2=今日可簽（必已登入）、3=已領取（必已登入）。
-        #   2. 無 API 回應 → 才用 DOM＋token 兜底（頁面被關閉時直接回 FAILED）。
+        async def _capture_response(resp) -> None:
+            url = resp.url or ""
+            if API_SIGNIN_STATUS in url:
+                kind = "signin_status"
+            elif API_MEMBERSHIP_INFO in url:
+                kind = "membership"
+            elif API_USER_INFO in url:
+                kind = "user_info"
+            else:
+                return
+            if kind in captured:
+                return
+            try:
+                payload = await resp.json()
+            except Exception:
+                return
+            if isinstance(payload, dict):
+                captured[kind] = payload
+
+        def _on_response(resp) -> None:
+            try:
+                asyncio.ensure_future(_capture_response(resp))
+            except RuntimeError:
+                pass
+
+        collector = False
+        try:
+            page.on("response", _on_response)
+            collector = True
+        except Exception:
+            collector = False
+
+        if collector:
+            try:
+                await page.goto(BASE_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+            except PlaywrightTimeout:
+                goto_failed = True
+                logger.debug(f"[{tag}] 頁面載入逾時，無法取得簽到狀態")
+            except PlaywrightError as exc:
+                # 頁面被關閉（使用者手動關窗）與真正的連線失敗要區分：
+                # 前者不代表登入失效，不應寫入 NEED_RELOGIN 誤導使用者重登。
+                if "has been closed" in str(exc):
+                    page_closed = True
+                    logger.debug(f"[{tag}] 頁面已關閉，中止本次簽到（不判定為登入失效）")
+                else:
+                    goto_failed = True
+                    logger.debug(f"[{tag}] 頁面載入失敗：{exc}")
+            settle = max(5.0, min(20.0, float(cfg.timeout_seconds)))
+            deadline = time.monotonic() + settle
+            while time.monotonic() < deadline and not page_closed:
+                if "signin_status" in captured:
+                    break
+                try:
+                    if page.is_closed():
+                        page_closed = True
+                        break
+                except Exception:
+                    pass
+                # 免費證據齊了就不必等滿輪詢：membership 顯示免費且無簽到面板
+                if (
+                    "membership" in captured
+                    and selectors.plan_state(captured.get("membership")) == "free"
+                    and not await selectors.panel_present(page)
+                    and await _upgrade_visible(page)
+                ):
+                    break
+                await asyncio.sleep(0.4)
+            status_payload = captured.get("signin_status")
+            membership_payload = captured.get("membership")
+            user_info_payload = captured.get("user_info")
+        else:
+            # 無法註冊監聽時（舊測試替身）退回原本的 expect_response 路徑
+            try:
+                async with page.expect_response(
+                    lambda r: API_SIGNIN_STATUS in r.url, timeout=timeout_ms
+                ) as waiter:
+                    await page.goto(BASE_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+                status_payload = await (await waiter.value).json()
+            except PlaywrightTimeout:
+                logger.debug(f"[{tag}] 未取得 signin/status 回應")
+            except PlaywrightError as exc:
+                if "has been closed" in str(exc):
+                    page_closed = True
+                    logger.debug(f"[{tag}] 頁面已關閉，中止本次簽到（不判定為登入失效）")
+                else:
+                    goto_failed = True
+                    logger.debug(f"[{tag}] signin/status 取得失敗：{exc}")
+
+        # --- 登入狀態與方案判定 -------------------------------------------
+        # 判定順序（避免誤判 NEED_RELOGIN，也避免把免費專屬誤判為載入失敗）：
+        #   1. signin/status 明示付費限定 → PAID_ONLY
+        #   2. today.status 2/3 → 已登入（API 為準，不依賴 DOM 時序）
+        #   3. 無 signin/status 且載入失敗/頁面關閉 → FAILED(load_failed，不 headed 重試)
+        #   4. 無 signin/status 但頁面已載入：面板在 → 續行；已登入且(免費方案或
+        #      Upgrade plan) → PAID_ONLY；已登入但付費方案 → DRIFT；明確登出 → 重登；
+        #      其餘 → FAILED(load_failed)
+        #   5. 有 signin/status 但今日狀態不明 → DOM＋token 判定是否需重登
         today = selectors.today_entry(status_payload)
         today_status = today.get("status") if today else None
         api_says_logged_in = today_status in (DayStatus.AVAILABLE, DayStatus.CLAIMED)
+        signed_out = False
+        has_token = True
+
+        def _evidence(source: str, upgrade_visible: bool) -> dict[str, Any]:
+            return {
+                "source": source,
+                "plan_state": selectors.plan_state(membership_payload, user_info_payload),
+                "membership": selectors.membership_evidence(membership_payload),
+                "upgrade_button_visible": upgrade_visible,
+                "panel_present": False,
+                "signin_status_received": status_payload is not None,
+            }
+
+        if status_payload is not None and selectors.payload_says_paid_only(status_payload):
+            return await _paid_only_outcome(
+                page, folder, tag, _evidence("signin_status", await _upgrade_visible(page))
+            )
         if api_says_logged_in:
             logger.debug(f"[{tag}] API 顯示已登入（today.status={today_status}），跳過 DOM 判定")
-            signed_out = False
-            has_token = True
-        elif page_closed or status_payload is None:
-            # 連 API 回應都沒拿到（頁面被關／網路中斷）：無法判定登入狀態，
-            # 回 FAILED 而非 NEED_RELOGIN，避免明明能簽到卻叫使用者重登。
-            return CheckinOutcome(
-                RunStatus.FAILED,
-                message=t("checkin.page_closed"),
-                detail={"url": page.url},
-            )
+        elif page_closed or goto_failed:
+            # 頁面根本沒載入成功：無法判定登入狀態，回 FAILED(load_failed) 而非
+            # NEED_RELOGIN，避免明明能簽到卻叫使用者重登。
+            return await _load_failed_outcome(page)
+        elif status_payload is None:
+            if await selectors.panel_present(page):
+                # 面板在＝可走後續點擊流程（signin/status 僅供加速判定，缺席不擋路）
+                signed_out = False
+                has_token = True
+            else:
+                upgrade_visible = await _upgrade_visible(page)
+                logged_in = (
+                    membership_payload is not None
+                    or user_info_payload is not None
+                    or await _has_token(page)
+                )
+                if not logged_in:
+                    try:
+                        logged_in = await page.locator(LOGIN_STATE_SIGNED_IN).count() > 0
+                    except Exception:
+                        logged_in = False
+                state = selectors.plan_state(membership_payload, user_info_payload)
+                if logged_in and (state == "free" or upgrade_visible):
+                    logger.info(f"[{tag}] 未取得 signin/status，偵測為免費方案（付費專屬）")
+                    return await _paid_only_outcome(page, folder, tag, _evidence("membership", upgrade_visible))
+                if logged_in and state == "paid":
+                    return await _drift_outcome(page, folder, t("checkin.status.missing"))
+                try:
+                    signed_out = (
+                        LOGIN_HOST in page.url
+                        or await page.locator(LOGIN_STATE_SIGNED_OUT).count() > 0
+                    )
+                except PlaywrightError:
+                    signed_out = False
+                if signed_out and not logged_in:
+                    await diagnostics.capture_page(page, folder, "not_logged_in")
+                    diagnostics.write_json(folder, "status.json", {})
+                    return CheckinOutcome(
+                        RunStatus.NEED_RELOGIN,
+                        message=t("checkin.relogin"),
+                        detail={"url": page.url},
+                    )
+                return await _load_failed_outcome(page)
         else:
             try:
                 signed_out = (

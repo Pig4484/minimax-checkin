@@ -38,8 +38,8 @@ management**, and **background scheduling**.
 
 | Edition | File | Notes |
 |---|---|---|
-| **Installer** | `MiniMaxCheckin-Setup-1.0.1-full.exe` | Wizard, Start Menu, Apps & features; optional shortcut & autostart |
-| **Portable** | `MiniMaxCheckin-Portable-1.0.1-full.zip` | Extract & run; isolated by default (`portable.flag`, data in `data\`); delete folder to uninstall |
+| **Installer** | `MiniMaxCheckin-Setup-1.0.3-full.exe` | Wizard, Start Menu, Apps & features; optional shortcut & autostart |
+| **Portable** | `MiniMaxCheckin-Portable-1.0.3-full.zip` | Extract & run; isolated by default (`portable.flag`, data in `data\`); delete folder to uninstall |
 
 ## Run from source
 

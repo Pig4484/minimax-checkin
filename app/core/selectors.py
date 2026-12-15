@@ -231,6 +231,108 @@ async def heuristic_scan(page) -> dict[str, Any]:
     }
 
 
+# --- 方案判定（v1.0.3：簽到改付費專屬） -------------------------------------
+# 實測免費帳號：get_membership_info 回 subscription_type="none"、plan_type=1、
+# plan_name=""；user/info 回 vipInfo.type=0。付費判定優先於免費，避免任一過期快取誤判。
+
+
+def _membership_state(payload: dict[str, Any] | None) -> str:
+    if not isinstance(payload, dict):
+        return "unknown"
+    code = (payload.get("base_resp") or {}).get("status_code")
+    if code not in (0, None):
+        return "unknown"
+    sub = str(payload.get("subscription_type") or "").strip().lower()
+    plan_type = payload.get("plan_type")
+    plan_name = str(payload.get("plan_name") or "").strip()
+    if plan_name or (isinstance(plan_type, int) and plan_type > 1) or sub not in ("", "none", "free"):
+        return "paid"
+    if sub in ("none", "free") or plan_type == 1:
+        return "free"
+    return "unknown"
+
+
+def _vip_state(payload: dict[str, Any] | None) -> str:
+    if not isinstance(payload, dict):
+        return "unknown"
+    info = (payload.get("data") or {}).get("userInfo") or {}
+    vip = info.get("vipInfo") if isinstance(info, dict) else None
+    if not isinstance(vip, dict):
+        return "unknown"
+    vtype = vip.get("type")
+    if isinstance(vtype, int) and vtype > 0:
+        return "paid"
+    if vtype == 0:
+        return "free"
+    return "unknown"
+
+
+def plan_state(
+    membership_payload: dict[str, Any] | None,
+    user_info_payload: dict[str, Any] | None = None,
+) -> str:
+    """綜合 membership 與 user/info 回應判定方案：``free`` / ``paid`` / ``unknown``。
+
+    任一來源顯示付費即視為付費（避免免費快取蓋過付費事實而誤判
+    ``paid_only``）；兩者都無付費訊號但至少一者顯示免費才回 ``free``。
+    """
+    states = {_membership_state(membership_payload), _vip_state(user_info_payload)}
+    if "paid" in states:
+        return "paid"
+    if "free" in states:
+        return "free"
+    return "unknown"
+
+
+_PAID_ONLY_HINTS = (
+    "paid", "plan required", "subscription required", "upgrade", "premium",
+    "付費", "升級", "訂閱", "會員專屬",
+)
+
+
+def payload_says_paid_only(payload: dict[str, Any] | None) -> bool:
+    """signin/status（或其他簽到 API）回應是否明示「僅付費方案可簽到」。
+
+    判定：非 0 回應碼且訊息含付費/升級/訂閱字樣，或資料中帶
+    ``plan_required``／``paid_only``／``subscription_required`` 類真值欄位。
+    """
+    if not isinstance(payload, dict):
+        return False
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    for key in ("plan_required", "paid_only", "subscription_required", "require_paid_plan"):
+        if data.get(key) is True or payload.get(key) is True:
+            return True
+    code = status_code_of(payload)
+    message = message_of(payload)
+    if code is None:
+        # 部分端點改用 statusInfo{code,message} 包裝，一併兼容
+        info = payload.get("statusInfo") if isinstance(payload.get("statusInfo"), dict) else {}
+        alt_code = info.get("code")
+        code = alt_code if isinstance(alt_code, int) else None
+        message = message or str(info.get("message") or "")
+    if code in (0, None):
+        return False
+    message = message.lower()
+    if any(hint in message for hint in _PAID_ONLY_HINTS):
+        return True
+    return code in (401, 403) and any(
+        hint in str(data.get("reason") or data.get("error") or "").lower()
+        for hint in _PAID_ONLY_HINTS
+    )
+
+
+def membership_evidence(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """只保留方案相關欄位供診斷檔（不含任何 token／金鑰）。"""
+    if not isinstance(payload, dict):
+        return {}
+    return {
+        "plan_type": payload.get("plan_type"),
+        "plan_name": payload.get("plan_name"),
+        "subscription_type": payload.get("subscription_type"),
+        "expires_at": payload.get("expires_at"),
+    }
+
+
 def day_status_text(status: int | None) -> str:
     if status is None:
         return "未知"
